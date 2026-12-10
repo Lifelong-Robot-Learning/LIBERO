@@ -4,10 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hf_libero"
-version = "0.1.5"
+version = "0.1.6"
 description = "LIBERO: Benchmark and environments for robot learning"
+
+# In addition to the original authors: https://github.com/Lifelong-Robot-Learning/LIBERO
 authors = [
+    { name = "Steven Palma", email = "imstevenpmwork@ieee.org" },
+    { name = "Caroline Pascal", email = "caroline8.pascal@gmail.com"},
     { name = "Jade Choghari", email = "jade.choghari@huggingface.co" },
+    { name = "Maxime Ellerbach", email = "maxime.ellerbach@huggingface.co" }
 ]
 license = { text = "MIT" }
 readme = "README.md"
