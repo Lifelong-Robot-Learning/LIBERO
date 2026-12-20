@@ -67,9 +67,10 @@ class SpatialSoftmax(nn.Module):
         super().__init__()
         self._spatial_conv = nn.Conv2d(in_c, num_kp, kernel_size=1)
 
-        pos_x, pos_y = torch.meshgrid(
-            torch.linspace(-1, 1, in_w).float(),
+        pos_y, pos_x = torch.meshgrid(
             torch.linspace(-1, 1, in_h).float(),
+            torch.linspace(-1, 1, in_w).float(),
+            indexing="ij",
         )
 
         pos_x = pos_x.reshape(1, in_w * in_h)
