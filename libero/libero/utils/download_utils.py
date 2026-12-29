@@ -184,6 +184,11 @@ def libero_dataset_download(datasets="all", download_dir=None, check_overwrite=T
         "libero_100",
     ] if datasets == "all" else [datasets]
 
+    # Box bundles LIBERO-100 in one archive, but the Hub stores two folders.
+    if use_huggingface and "libero_100" in datasets_to_download:
+        datasets_to_download.remove("libero_100")
+        datasets_to_download.extend(["libero_90", "libero_10"])
+
     for dataset_name in datasets_to_download:
         print(f"Downloading {dataset_name}")
         
