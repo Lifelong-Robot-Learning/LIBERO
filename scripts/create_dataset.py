@@ -1,5 +1,4 @@
 import argparse
-import os
 from pathlib import Path
 import h5py
 import numpy as np
@@ -21,15 +20,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo-file", default="demo.hdf5")
 
-    parser.add_argument(
-        "--use-actions",
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument("--use-actions", action="store_true", help="Replay actions (default).")
+    replay.add_argument(
+        "--use-recorded-states",
         action="store_true",
+        help="Render each recorded state before its action instead of replaying actions.",
     )
     parser.add_argument("--use-camera-obs", action="store_true")
     parser.add_argument(
         "--dataset-path",
-        type=str,
-        default="datasets/",
+        type=Path,
+        help="Output root (defaults to LIBERO's configured datasets directory).",
     )
 
     parser.add_argument(
@@ -46,6 +48,9 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.use_depth and not args.use_camera_obs:
+        parser.error("--use-depth requires --use-camera-obs")
+    show_viewer = not args.use_camera_obs and not args.use_recorded_states
 
     hdf5_path = args.demo_file
     f = h5py.File(hdf5_path, "r")
@@ -64,26 +69,27 @@ def main():
 
     bddl_file_name = f["data"].attrs["bddl_file_name"]
 
-    bddl_file_dir = os.path.dirname(bddl_file_name)
-    replace_bddl_prefix = "/".join(bddl_file_dir.split("bddl_files/")[:-1] + "bddl_files")
+    task = Path(bddl_file_name).resolve()
+    root = args.dataset_path or Path(get_libero_path("datasets"))
+    hdf5_path = root / task.parent.name / f"{task.stem}_demo.hdf5"
+    hdf5_path.parent.mkdir(parents=True, exist_ok=True)
 
-    hdf5_path = os.path.join(get_libero_path("datasets"), bddl_file_dir.split("bddl_files/")[-1].replace(".bddl", "_demo.hdf5"))
-
-    output_parent_dir = Path(hdf5_path).parent
-    output_parent_dir.mkdir(parents=True, exist_ok=True)
-
-    h5py_f = h5py.File(hdf5_path, "w")
+    # This path may already contain a downloaded benchmark demonstration.
+    h5py_f = h5py.File(hdf5_path, "x")
 
     grp = h5py_f.create_group("data")
 
     grp.attrs["env_name"] = env_name
+    grp.attrs["observation_source"] = (
+        "recorded_state" if args.use_recorded_states else "action_replay"
+    )
     grp.attrs["problem_info"] = f["data"].attrs["problem_info"]
     grp.attrs["macros_image_convention"] = macros.IMAGE_CONVENTION
 
     libero_utils.update_env_kwargs(
         env_kwargs,
         bddl_file_name=bddl_file_name,
-        has_renderer=not args.use_camera_obs,
+        has_renderer=show_viewer,
         has_offscreen_renderer=args.use_camera_obs,
         ignore_done=True,
         use_camera_obs=args.use_camera_obs,
@@ -100,7 +106,7 @@ def main():
     )
 
     grp.attrs["bddl_file_name"] = bddl_file_name
-    grp.attrs["bddl_file_content"] = open(bddl_file_name, "r").read()
+    grp.attrs["bddl_file_content"] = task.read_text()
     print(grp.attrs["bddl_file_content"])
 
     env = TASK_MAPPING[problem_name](
@@ -138,7 +144,7 @@ def main():
 
         model_xml = libero_utils.postprocess_model_xml(model_xml, {})
 
-        if not args.use_camera_obs:
+        if show_viewer:
             env.viewer.set_camera(0)
 
         # load the flattened mujoco states
@@ -174,9 +180,18 @@ def main():
 
         for j, action in enumerate(actions):
 
-            obs, reward, done, info = env.step(action)
+            if args.use_recorded_states:
+                # The collector drops the final state, so states[j] precedes actions[j].
+                # Follow ControlEnv.regenerate_obs_from_state without advancing physics.
+                env.sim.set_state_from_flattened(states[j])
+                env.sim.forward()
+                env._check_success()
+                env._post_process()
+                obs = env._get_observations(force_update=True)
+            else:
+                obs, reward, done, info = env.step(action)
 
-            if j < num_actions - 1:
+            if not args.use_recorded_states and j < num_actions - 1:
                 # ensure that the actions deterministically lead to the same recorded states
                 state_playback = env.sim.get_state().flatten()
                 # assert(np.all(np.equal(states[j + 1], state_playback)))
@@ -219,7 +234,7 @@ def main():
 
                 agentview_images.append(obs["agentview_image"])
                 eye_in_hand_images.append(obs["robot0_eye_in_hand_image"])
-            else:
+            elif show_viewer:
                 env.render()
 
         # end of one trajectory
@@ -229,9 +244,8 @@ def main():
         dones[-1] = 1
         rewards = np.zeros(len(actions)).astype(np.uint8)
         rewards[-1] = 1
-        print(len(actions), len(agentview_images))
-        assert len(actions) == len(agentview_images)
-        print(len(actions))
+        if args.use_camera_obs:
+            assert len(actions) == len(agentview_images)
 
         ep_data_grp = grp.create_group(f"demo_{i}")
 
@@ -245,10 +259,13 @@ def main():
             obs_grp.create_dataset("ee_pos", data=np.stack(ee_states, axis=0)[:, :3])
             obs_grp.create_dataset("ee_ori", data=np.stack(ee_states, axis=0)[:, 3:])
 
-        obs_grp.create_dataset("agentview_rgb", data=np.stack(agentview_images, axis=0))
-        obs_grp.create_dataset(
-            "eye_in_hand_rgb", data=np.stack(eye_in_hand_images, axis=0)
-        )
+        if args.use_camera_obs:
+            obs_grp.create_dataset(
+                "agentview_rgb", data=np.stack(agentview_images, axis=0)
+            )
+            obs_grp.create_dataset(
+                "eye_in_hand_rgb", data=np.stack(eye_in_hand_images, axis=0)
+            )
         if args.use_depth:
             obs_grp.create_dataset(
                 "agentview_depth", data=np.stack(agentview_depths, axis=0)
@@ -262,10 +279,10 @@ def main():
         ep_data_grp.create_dataset("robot_states", data=np.stack(robot_states, axis=0))
         ep_data_grp.create_dataset("rewards", data=rewards)
         ep_data_grp.create_dataset("dones", data=dones)
-        ep_data_grp.attrs["num_samples"] = len(agentview_images)
+        ep_data_grp.attrs["num_samples"] = len(actions)
         ep_data_grp.attrs["model_file"] = model_xml
         ep_data_grp.attrs["init_state"] = states[init_idx]
-        total_len += len(agentview_images)
+        total_len += len(actions)
 
     grp.attrs["num_demos"] = len(demos)
     grp.attrs["total"] = total_len
